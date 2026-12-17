@@ -120,14 +120,27 @@ def probe_claude_capabilities(claude_bin):
     return caps
 
 
-def detect_bridge_binary():
+def detect_npm(node_bin=""):
+    """Find npm matching the detected Node.js binary first, then PATH."""
+    if node_bin:
+        sibling = Path(node_bin).resolve().parent / "npm"
+        if sibling.is_file() and os.access(sibling, os.X_OK):
+            return str(sibling)
+    return shutil.which("npm") or ""
+
+
+def detect_bridge_binary(node_bin=""):
     home = Path.home()
-    for cand in (
+    candidates = []
+    if node_bin:
+        candidates.append(str(Path(node_bin).resolve().parent / "lark-channel-bridge"))
+    candidates.extend([
         str(home / ".local/bin/lark-channel-bridge"),
         "/opt/homebrew/bin/lark-channel-bridge",
         "/usr/local/bin/lark-channel-bridge",
         shutil.which("lark-channel-bridge") or "",
-    ):
+    ])
+    for cand in candidates:
         if cand and os.path.exists(cand):
             return cand
     return ""
@@ -182,7 +195,7 @@ def normalize_config(raw):
     install_dir = expand(raw.get("install_dir") or str(DEFAULT_INSTALL_DIR))
     claude_bin = expand(raw.get("claude_binary") or detect_claude())
     node_bin = expand(raw.get("node_binary") or detect_node())
-    bridge_bin = expand(raw.get("bridge_binary") or detect_bridge_binary())
+    bridge_bin = expand(raw.get("bridge_binary") or detect_bridge_binary(node_bin))
     settings_path = expand(raw.get("claude_settings_path") or "~/.claude/settings.json")
     default_workspace = expand(raw.get("default_workspace") or str(Path.home()))
     policy_file = expand(raw.get("policy_file") or str(Path(install_dir) / "router_policy.md"))

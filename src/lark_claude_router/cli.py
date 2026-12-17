@@ -17,6 +17,7 @@ from .config import (
     detect_bridge_binary,
     detect_claude,
     detect_node,
+    detect_npm,
     detect_optional_workers,
     expand,
     list_bridge_profiles,
@@ -68,11 +69,136 @@ def run_bridge(cfg, action, path_value=None):
     subprocess.run(cmd, env=bridge_env(cfg, custom_path=path_value), check=True, timeout=90)
 
 
+def _confirm(question, default_yes=True, auto_yes=False):
+    if auto_yes:
+        return True
+    hint = "[Y/n]" if default_yes else "[y/N]"
+    ans = input(f"{question} {hint}: ").strip().lower()
+    if not ans:
+        return default_yes
+    return ans in ("y", "yes")
+
+
+def cmd_setup(args):
+    """All-in-one guided setup: check/install bridge, pair bot, init, install, check, switch."""
+    print(f"lark-claude-router v{__version__} — Guided Setup")
+    print("=" * 56)
+
+    # 1. Node.js >= 20.12
+    node_bin = detect_node()
+    if not node_bin:
+        print("[1/6] Node.js (>= 20.12): MISSING")
+        print("  Please install Node.js 22+ first, then re-run `./bin/lark-claude-router setup`:")
+        print("    • Homebrew: brew install node")
+        print("    • nvm:      nvm install 22 && nvm use 22")
+        return 1
+    print(f"[1/6] Node.js (>= 20.12): OK ({node_bin})")
+
+    # 2. lark-channel-bridge
+    bridge_bin = detect_bridge_binary(node_bin)
+    if not bridge_bin:
+        print("[2/6] lark-channel-bridge: NOT INSTALLED")
+        npm_bin = detect_npm(node_bin)
+        if not npm_bin:
+            print("  npm not found alongside Node.js. Install manually:")
+            print("    npm install -g lark-channel-bridge")
+            return 1
+        if args.dry_run:
+            print(f"  [dry-run] Would run: {npm_bin} install -g lark-channel-bridge")
+        elif _confirm("  Install `lark-channel-bridge` globally via npm now?", default_yes=True, auto_yes=args.yes):
+            install_env = dict(os.environ)
+            install_env["PATH"] = str(Path(node_bin).resolve().parent) + ":" + install_env.get("PATH", "")
+            subprocess.run([npm_bin, "install", "-g", "lark-channel-bridge"], env=install_env, check=True)
+            bridge_bin = detect_bridge_binary(node_bin)
+            if not bridge_bin:
+                print("  Installed package, but binary was not found. Re-run `doctor` or set `bridge_binary` in config.")
+                return 1
+        else:
+            print("  Skipped. Install manually with `npm install -g lark-channel-bridge` and re-run setup.")
+            return 1
+    print(f"[2/6] lark-channel-bridge: OK ({bridge_bin or 'dry-run'})")
+
+    # 3. Bot profile pairing
+    profiles = list_bridge_profiles(DEFAULT_LARK_HOME)
+    if not profiles:
+        print("[3/6] Feishu/Lark bot profile: NONE CONFIGURED")
+        if args.dry_run:
+            print("  [dry-run] Would launch: lark-channel-bridge profile create default")
+        elif _confirm("  Launch `lark-channel-bridge profile create` to pair your bot now?", default_yes=True, auto_yes=args.yes):
+            profile_name = _prompt("  New profile name", args.profile or "default") if not args.yes else (args.profile or "default")
+            pair_env = dict(os.environ)
+            pair_env["LARK_CHANNEL_HOME"] = str(DEFAULT_LARK_HOME)
+            subprocess.run([node_bin, bridge_bin, "profile", "create", profile_name], env=pair_env, check=True)
+            profiles = list_bridge_profiles(DEFAULT_LARK_HOME)
+            if not profiles:
+                print("  No profile detected after pairing. Run `lark-channel-bridge ui` or `profile create` and re-run setup.")
+                return 1
+        else:
+            print("  Skipped. Pair your bot with `lark-channel-bridge profile create my-bot` and re-run setup.")
+            return 1
+    else:
+        print(f"[3/6] Feishu/Lark bot profile: OK ({', '.join(p['name'] for p in profiles)})")
+
+    # 4. Claude Code CLI
+    claude_bin = detect_claude()
+    if not claude_bin:
+        print("[4/6] Claude Code CLI: MISSING")
+        print("  Install Claude Code CLI first and complete sign-in (`claude`), then re-run setup:")
+        print("    npm install -g @anthropic-ai/claude-code")
+        return 1
+    print(f"[4/6] Claude Code CLI: OK ({claude_bin})")
+
+    if args.dry_run:
+        print("[5/6] [dry-run] Would run init (if needed) -> install -> check (local zero-tool preflight).")
+        print("[6/6] [dry-run] Would ask to switch bridge profile to hardened Claude router.")
+        return 0
+
+    # 5. init + install + preflight check
+    config_path = Path(args.config).expanduser()
+    if args.reconfigure or not config_path.is_file():
+        print("[5/6] Creating local router config...")
+        init_ns = argparse.Namespace(
+            config=str(config_path),
+            non_interactive=False,
+            profile=args.profile,
+            owner_open_id=args.owner_open_id,
+            allowed_groups=args.allowed_groups,
+            workspace=args.workspace,
+            add_dirs=args.add_dirs,
+            claude_binary=claude_bin,
+            node_binary=node_bin,
+            bridge_binary=bridge_bin,
+        )
+        rc = cmd_init(init_ns)
+        if rc != 0:
+            return rc
+    else:
+        print(f"[5/6] Using existing config: {config_path} (pass --reconfigure to recreate)")
+
+    cfg = load_user_config(config_path)
+    install_artifacts(cfg, force_policy=False)
+    print("  Installed hardened launcher (0500), runtime config (0600), and policy (0400).")
+    if not run_preflight(cfg, timeout=args.timeout):
+        print("  Preflight failed. Verify Claude CLI works in a standalone terminal (`claude -p 'Reply OK'`), then run:")
+        print(f"    ./bin/lark-claude-router switch --config {config_path}")
+        return 2
+
+    # 6. Switch live bridge profile
+    if _confirm(f"[6/6] Switch profile '{cfg['profile']}' to hardened Claude router now?", default_yes=True, auto_yes=args.yes):
+        switch_ns = argparse.Namespace(config=str(config_path), timeout=args.timeout)
+        rc = cmd_switch(switch_ns)
+        if rc == 0:
+            print(f"\nDone! To roll back anytime, run:\n  ./bin/lark-claude-router rollback --config {config_path}")
+        return rc
+    print(f"Skipped live switch. Run `./bin/lark-claude-router switch --config {config_path}` whenever ready.")
+    return 0
+
+
 def cmd_doctor(_args):
     node = detect_node()
     claude = detect_claude()
     caps = probe_claude_capabilities(claude)
-    bridge = detect_bridge_binary()
+    bridge = detect_bridge_binary(node)
     profiles = list_bridge_profiles()
     workers = detect_optional_workers()
 
@@ -105,7 +231,7 @@ def cmd_init(args):
     default_profile = args.profile or (profiles[0]["name"] if profiles else "default")
     default_claude = detect_claude()
     default_node = detect_node()
-    default_bridge = detect_bridge_binary() or str(Path.home() / ".local/bin/lark-channel-bridge")
+    default_bridge = detect_bridge_binary(default_node) or str(Path.home() / ".local/bin/lark-channel-bridge")
 
     if args.non_interactive:
         profile = default_profile
@@ -391,6 +517,19 @@ def build_parser():
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_setup = sub.add_parser("setup", help="One-stop guided setup: install bridge if needed, pair bot, init, check, switch")
+    p_setup.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Router config path")
+    p_setup.add_argument("--reconfigure", action="store_true", help="Recreate local config even if it already exists")
+    p_setup.add_argument("--yes", action="store_true", help="Auto-confirm install/switch prompts")
+    p_setup.add_argument("--dry-run", action="store_true", help="Inspect setup steps without modifying anything")
+    p_setup.add_argument("--profile", default="", help="Preferred bridge profile name")
+    p_setup.add_argument("--owner-open-id", default="", help="Pre-fill your Feishu/Lark open_id")
+    p_setup.add_argument("--allowed-groups", default="", help="Pre-fill comma-separated allowlisted group chat_ids")
+    p_setup.add_argument("--workspace", default="", help="Pre-fill default workspace directory")
+    p_setup.add_argument("--add-dirs", default="", help="Pre-fill comma-separated read-only extra dirs")
+    p_setup.add_argument("--timeout", type=int, default=30, help="Preflight timeout in seconds")
+    p_setup.set_defaults(func=cmd_setup)
 
     p_doc = sub.add_parser("doctor", help="Check local Node, Claude CLI, and lark-channel-bridge prerequisites")
     p_doc.set_defaults(func=cmd_doctor)

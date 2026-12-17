@@ -232,6 +232,32 @@ class ConfigAndInstallTests(unittest.TestCase):
             self.assertTrue(loaded["claude_capabilities"]["safe_mode"])
             self.assertFalse(loaded["claude_capabilities"]["permission_prompts"])
 
+    def test_detect_npm_and_bridge_sibling_to_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake_node = bin_dir / "node"
+            fake_npm = bin_dir / "npm"
+            fake_bridge = bin_dir / "lark-channel-bridge"
+            for p in (fake_node, fake_npm, fake_bridge):
+                p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                os.chmod(p, 0o755)
+            self.assertEqual(config.detect_npm(str(fake_node)), str(fake_npm.resolve()))
+            self.assertEqual(config.detect_bridge_binary(str(fake_node)), str(fake_bridge.resolve()))
+
+    def test_setup_dry_run_when_ready_and_when_missing_bridge(self):
+        with mock.patch.object(cli, "detect_node", return_value="/fake/node"), \
+             mock.patch.object(cli, "detect_npm", return_value="/fake/npm"), \
+             mock.patch.object(cli, "detect_bridge_binary", return_value=""), \
+             mock.patch.object(cli, "list_bridge_profiles", return_value=[]), \
+             mock.patch.object(cli, "detect_claude", return_value="/fake/claude"):
+            rc = cli.main(["setup", "--dry-run"])
+            self.assertEqual(rc, 0)
+
+        with mock.patch.object(cli, "detect_node", return_value=""):
+            rc = cli.main(["setup", "--dry-run"])
+            self.assertEqual(rc, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,5 +1,7 @@
 # lark-claude-router
 
+> English | [简体中文](README.zh-CN.md)
+
 A zero-dependency (Python 3 stdlib) security guardrail, multi-agent orchestrator wrapper, and preflight-gated cutover tool for [lark-channel-bridge](https://www.npmjs.com/package/lark-channel-bridge) + **Claude Code CLI**.
 
 Turn a single Feishu/Lark bot into a local **Claude Code orchestrator** that can automatically delegate tasks to local worker CLIs (such as Codex CLI, code-review CLIs, or `lark-cli`), while enforcing **host-level, fail-closed tool isolation** in shared chats and for non-owners—without modifying upstream `lark-channel-bridge` source code or copying any credentials.
@@ -76,12 +78,35 @@ git clone https://github.com/Sherry1994/lark-claude-router.git
 cd lark-claude-router
 ```
 
-### 1. Check your environment
+### Option A: One-Command Guided Setup (Recommended for First-Time Users)
+
+If you haven't installed `lark-channel-bridge` or paired a Feishu/Lark bot yet, run:
+
+```bash
+./bin/lark-claude-router setup
+```
+
+`setup` automatically guides you through all 6 steps:
+1. Checks Node.js `>= 20.12`
+2. Checks `lark-channel-bridge` — if missing, offers to run `npm install -g lark-channel-bridge`
+3. Checks paired bot profiles — if none exist, offers to launch `lark-channel-bridge profile create` (QR code or existing app credentials)
+4. Checks Claude Code CLI
+5. Runs interactive `init` → `install` → local zero-tool `check` (no Feishu messages sent)
+6. Asks before cutting over the live bridge (`switch`) and prints your one-command `rollback`
+
+> Tip: Preview what `setup` would do without changing anything:
+> ```bash
+> ./bin/lark-claude-router setup --dry-run
+> ```
+
+### Option B: Step-by-Step Manual Setup
+
+#### 1. Check your environment
 ```bash
 ./bin/lark-claude-router doctor
 ```
 
-### 2. Create your local config (`0600`)
+#### 2. Create your local config (`0600`)
 ```bash
 ./bin/lark-claude-router init
 ```
@@ -100,7 +125,7 @@ You will be prompted for:
 >   --workspace ~/workspace
 > ```
 
-### 3. Install hardened artifacts & run local preflight
+#### 3. Install hardened artifacts & run local preflight
 ```bash
 ./bin/lark-claude-router install
 ./bin/lark-claude-router check
@@ -110,7 +135,7 @@ You will be prompted for:
 - Group `permissionMode` is `plan`, `tools` is `[]`, and `mcp_servers` is `[]`
 - Model replies `OK`
 
-### 4. Switch your bridge to Claude (and rollback anytime)
+#### 4. Switch your bridge to Claude (and rollback anytime)
 ```bash
 # Cut over (re-runs preflight automatically before touching the running service)
 ./bin/lark-claude-router switch
