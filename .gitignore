@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+.env
+.env.*
+*.log
+*.jsonl
+config.local.json
+runtime.json
+*-rollback.json
+.venv/
+venv/
+dist/
+build/

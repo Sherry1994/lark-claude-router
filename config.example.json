@@ -1,0 +1,33 @@
+{
+  "profile": "default",
+  "owner_open_id": "ou_replace_with_your_feishu_open_id",
+  "allowed_exec_group_ids": [
+    "oc_optional_allowlisted_project_group_id"
+  ],
+  "default_workspace": "~/agent-workspace",
+  "readonly_add_dirs": [
+    "~/.claude/skills"
+  ],
+  "owner_tools": [
+    "Bash",
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "NotebookEdit"
+  ],
+  "claude_binary": "",
+  "claude_settings_path": "~/.claude/settings.json",
+  "node_binary": "",
+  "bridge_binary": "~/.local/bin/lark-channel-bridge",
+  "lark_channel_home": "~/.lark-channel",
+  "install_dir": "~/.local/share/lark-claude-router",
+  "policy_file": "~/.local/share/lark-claude-router/router_policy.md",
+  "mcp_config_file": "",
+  "allowed_mcp_tool_patterns": [],
+  "audit_log_path": "~/.lark-channel/profiles/default/logs/guardrail-audit.jsonl",
+  "extra_env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  }
+}
