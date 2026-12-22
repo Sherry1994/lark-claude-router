@@ -11,7 +11,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from lark_claude_router import cli, config, launcher  # noqa: E402
+from lark_claude_router import cli, config, dashboard, launcher  # noqa: E402
 
 OWNER = "ou_test_owner_001"
 ALLOWED_GROUP = "oc_test_allowed_group_001"
@@ -257,6 +257,159 @@ class ConfigAndInstallTests(unittest.TestCase):
         with mock.patch.object(cli, "detect_node", return_value=""):
             rc = cli.main(["setup", "--dry-run"])
             self.assertEqual(rc, 1)
+
+
+class RunTrackerAndDashboardTests(unittest.TestCase):
+    def test_redact_text_scrubs_common_secrets(self):
+        sample = "Authorization: Bearer abcdef1234567890 token=mysecretvalue123 sk_live_abcdef1234567890"
+        cleaned = launcher.redact_text(sample)
+        self.assertNotIn("abcdef1234567890", cleaned)
+        self.assertNotIn("mysecretvalue123", cleaned)
+        self.assertIn("[REDACTED]", cleaned)
+        self.assertIn("[REDACTED_TOKEN]", cleaned)
+
+    def test_run_tracker_lifecycle_permissions_and_worker_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            prompt = (
+                "<bridge_context>\n"
+                + json.dumps(make_ctx(chat="group", chat_id=ALLOWED_GROUP))
+                + "\n</bridge_context>\n<user_input>\n"
+                + json.dumps({"text": "Run verification via codex"})
+                + "\n</user_input>"
+            )
+            tracker = launcher.RunTracker(
+                runs_dir=runs_dir,
+                profile="demo-profile",
+                context=make_ctx(chat="group", chat_id=ALLOWED_GROUP),
+                tier="owner_allowed_group",
+                mode="acceptEdits",
+                resumed=False,
+                prompt=prompt,
+                chat_labels={ALLOWED_GROUP: "Demo Project Group"},
+            )
+            tracker.start(child_pid=42424)
+            tracker.observe_line(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}).encode())
+            tracker.observe_line(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "⏳ [1/2] Checking local tools…"}]},
+            }).encode())
+            tracker.observe_line(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{
+                    "type": "tool_use",
+                    "id": "tool_1",
+                    "name": "Bash",
+                    "input": {"description": "Run codex check", "command": "codex --version"},
+                }]},
+            }).encode())
+            tracker.observe_line(json.dumps({
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "tool_1", "content": "codex 1.0"}]},
+            }).encode())
+            tracker.observe_line(json.dumps({"type": "result", "is_error": False, "result": "All good"}).encode())
+            tracker.finish(0)
+
+            self.assertTrue(tracker.file_path.is_file())
+            self.assertEqual(stat.S_IMODE(tracker.file_path.stat().st_mode), 0o600)
+            saved = json.loads(tracker.file_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "done")
+            self.assertEqual(saved["chat_label"], "Demo Project Group")
+            self.assertEqual(saved["pid"], 42424)
+            self.assertEqual(saved["wrapper_pid"], os.getpid())
+            self.assertEqual(saved["tool_count"], 1)
+            self.assertEqual(saved["workers_used"], ["claude", "codex"])
+            self.assertEqual(len(saved["steps"]), 2)
+            self.assertEqual(saved["steps"][0]["type"], "stage")
+            self.assertEqual(saved["steps"][1]["worker"], "codex")
+
+    def test_dashboard_dedups_wrapper_pid_skips_debounce_and_sorts_mixed_tz(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lark_home = Path(tmp) / "lark"
+            profile_dir = lark_home / "profiles" / "demo"
+            runs_dir = profile_dir / "runs"
+            logs_dir = profile_dir / "logs"
+            runs_dir.mkdir(parents=True)
+            logs_dir.mkdir(parents=True)
+
+            # Newer tracked run in UTC (+00:00), spawned by wrapper_pid=55555 -> child pid=55556
+            tracked_file = runs_dir / "20261222-080000-abcdef.json"
+            tracked_file.write_text(json.dumps({
+                "run_id": "20261222-080000-abcdef",
+                "status": "done",
+                "started_at": "2026-12-22T08:00:00+00:00",
+                "updated_at": "2026-12-22T08:00:10+00:00",
+                "finished_at": "2026-12-22T08:00:10+00:00",
+                "duration_ms": 10000,
+                "pid": 55556,
+                "wrapper_pid": 55555,
+                "policy_tier": "owner_p2p",
+                "effective_mode": "acceptEdits",
+                "chat_id": "oc_dm",
+                "chat_type": "p2p",
+                "chat_label": "Owner DM",
+                "tool_count": 1,
+                "workers_used": ["claude"],
+                "steps": [],
+            }), encoding="utf-8")
+
+            # Bridge log with:
+            # 1) debounce trace (pid=None) -> must be skipped
+            # 2) duplicate trace for wrapper_pid=55555 -> must be deduplicated
+            # 3) older real legacy run in +08:00 (07:30 UTC = 15:30+08:00) -> must sort AFTER 08:00+00:00
+            today = dashboard.datetime.now().strftime("%Y%m%d")
+            log_lines = [
+                json.dumps({"ts": "2026-12-22T15:59:59+08:00", "traceId": "debounce1", "chatId": "oc_dm", "event": "start"}),
+                json.dumps({"ts": "2026-12-22T16:00:00+08:00", "traceId": "dup1", "chatId": "oc_dm", "event": "spawn", "pid": 55555}),
+                json.dumps({"ts": "2026-12-22T16:00:10+08:00", "traceId": "dup1", "chatId": "oc_dm", "event": "exit", "code": 0}),
+                json.dumps({"ts": "2026-12-22T15:30:00+08:00", "traceId": "legacy1", "chatId": ALLOWED_GROUP, "event": "spawn", "pid": 44444}),
+                json.dumps({"ts": "2026-12-22T15:30:20+08:00", "traceId": "legacy1", "chatId": ALLOWED_GROUP, "event": "exit", "code": 0}),
+            ]
+            (logs_dir / f"bridge-{today}.jsonl").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+            ctx = dashboard.DashboardContext("demo", lark_home, runs_dir=runs_dir, chat_labels={ALLOWED_GROUP: "Demo Group"})
+            fake_procs = {
+                99999: {"pid": 99999, "ppid": 1, "etime": "01:00", "comm": "node", "args": "node lark-channel-bridge --profile demo"},
+            }
+            ov = dashboard.build_overview(ctx, procs=fake_procs)
+            self.assertTrue(ov["daemon"]["online"])
+            self.assertEqual(ov["daemon"]["pid"], 99999)
+            self.assertEqual([r["run_id"] for r in ov["runs"]], ["20261222-080000-abcdef", "bridge-legacy1"])
+            self.assertEqual(ov["runs"][1]["chat_label"], "Demo Group")
+
+    def test_dashboard_http_endpoints_and_plist_builder(self):
+        import threading
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lark_home = Path(tmp) / "lark"
+            ctx = dashboard.DashboardContext("demo", lark_home)
+            server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.make_handler(ctx))
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("lark-claude-router", resp.read().decode("utf-8"))
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.ico") as resp:
+                    self.assertEqual(resp.status, 204)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/overview") as resp:
+                    self.assertEqual(resp.status, 200)
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["profile"], "demo")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            cfg = config.normalize_config({
+                "profile": "demo",
+                "owner_open_id": OWNER,
+                "lark_channel_home": str(lark_home),
+            })
+            plist_data = cli.build_dashboard_plist(cfg, str(Path(tmp) / "config.json"), 8799)
+            self.assertEqual(plist_data["Label"], "ai.lark-claude-router.dashboard.demo")
+            self.assertIn("8799", plist_data["ProgramArguments"])
 
 
 if __name__ == "__main__":

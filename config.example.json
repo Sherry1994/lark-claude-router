@@ -4,6 +4,9 @@
   "allowed_exec_group_ids": [
     "oc_optional_allowlisted_project_group_id"
   ],
+  "chat_labels": {
+    "oc_optional_allowlisted_project_group_id": "Example Project Group"
+  },
   "default_workspace": "~/agent-workspace",
   "readonly_add_dirs": [
     "~/.claude/skills"
@@ -27,6 +30,9 @@
   "mcp_config_file": "",
   "allowed_mcp_tool_patterns": [],
   "audit_log_path": "~/.lark-channel/profiles/default/logs/guardrail-audit.jsonl",
+  "runs_dir": "~/.lark-channel/profiles/default/runs",
+  "run_tracking_enabled": true,
+  "dashboard_port": 8788,
   "extra_env": {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   }

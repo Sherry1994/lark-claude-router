@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from . import __version__
+from .dashboard import DEFAULT_PORT, DashboardContext, print_cli_status, serve_dashboard
 from .config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_INSTALL_DIR,
@@ -34,6 +35,15 @@ DEFAULT_POLICY_TEMPLATE = REPO_ROOT / "templates" / "router_policy.md"
 
 def plist_path_for(profile):
     return Path.home() / "Library" / "LaunchAgents" / f"ai.lark-channel-bridge.bot.{profile}.plist"
+
+
+def dashboard_label_for(profile):
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(profile))
+    return f"ai.lark-claude-router.dashboard.{safe}"
+
+
+def dashboard_plist_path_for(profile):
+    return Path.home() / "Library" / "LaunchAgents" / f"{dashboard_label_for(profile)}.plist"
 
 
 def backup_path_for(cfg):
@@ -188,7 +198,10 @@ def cmd_setup(args):
         switch_ns = argparse.Namespace(config=str(config_path), timeout=args.timeout)
         rc = cmd_switch(switch_ns)
         if rc == 0:
-            print(f"\nDone! To roll back anytime, run:\n  ./bin/lark-claude-router rollback --config {config_path}")
+            print(f"\nDone! To monitor live tasks locally, run:")
+            print(f"  ./bin/lark-claude-router dashboard --config {config_path}")
+            print(f"  ./bin/lark-claude-router dashboard-service install --config {config_path}   # macOS LaunchAgent")
+            print(f"To roll back anytime, run:\n  ./bin/lark-claude-router rollback --config {config_path}")
         return rc
     print(f"Skipped live switch. Run `./bin/lark-claude-router switch --config {config_path}` whenever ready.")
     return 0
@@ -502,11 +515,85 @@ def cmd_status(args):
     if plist_file.is_file():
         persisted = plistlib.loads(plist_file.read_bytes()).get("EnvironmentVariables", {}).get("PATH", "")
         plist_ok = persisted.startswith(launcher_dir + ":")
+    dash_plist = dashboard_plist_path_for(cfg["profile"])
     print(f"Profile:              {cfg['profile']}")
     print(f"Launcher installed:   {launcher_path_for(cfg).is_file()} ({launcher_path_for(cfg)})")
     print(f"LaunchAgent PATH ok:  {plist_ok}")
+    print(f"Run tracking enabled: {cfg.get('run_tracking_enabled', True)} ({cfg['runs_dir']})")
+    print(f"Dashboard service:    {dash_plist.is_file()} (http://127.0.0.1:{cfg.get('dashboard_port', DEFAULT_PORT)})")
     print(f"Rollback backup:      {backup_path_for(cfg).is_file()}")
     run_bridge(cfg, "ps")
+    return 0
+
+
+def cmd_dashboard(args):
+    cfg = load_user_config(args.config)
+    ctx = DashboardContext.from_config(cfg)
+    if args.cli:
+        print_cli_status(ctx)
+        return 0
+    port = args.port or cfg.get("dashboard_port", DEFAULT_PORT)
+    return serve_dashboard(ctx, port=port)
+
+
+def build_dashboard_plist(cfg, config_path, port, python_executable=None):
+    """Build macOS LaunchAgent plist dict for the loopback dashboard."""
+    label = dashboard_label_for(cfg["profile"])
+    py_bin = python_executable or sys.executable
+    log_dir = Path(cfg["lark_channel_home"]) / "profiles" / cfg["profile"] / "logs" / "daemon"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return {
+        "Label": label,
+        "ProgramArguments": [
+            py_bin,
+            "-I",
+            str(REPO_ROOT / "bin" / "lark-claude-router"),
+            "dashboard",
+            "--config",
+            str(Path(config_path).expanduser().resolve(strict=False)),
+            "--port",
+            str(int(port)),
+        ],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(log_dir / "dashboard-stdout.log"),
+        "StandardErrorPath": str(log_dir / "dashboard-stderr.log"),
+    }
+
+
+def cmd_dashboard_service(args):
+    if sys.platform != "darwin":
+        print("`dashboard-service` manages macOS LaunchAgents. On other OSes, run `lark-claude-router dashboard` under your own service manager.")
+        return 1
+    cfg = load_user_config(args.config)
+    label = dashboard_label_for(cfg["profile"])
+    plist_file = dashboard_plist_path_for(cfg["profile"])
+    uid = os.getuid()
+    port = args.port or cfg.get("dashboard_port", DEFAULT_PORT)
+
+    if args.action == "install":
+        plist_data = build_dashboard_plist(cfg, args.config, port)
+        plist_file.parent.mkdir(parents=True, exist_ok=True)
+        plist_file.write_bytes(plistlib.dumps(plist_data))
+        os.chmod(plist_file, 0o600)
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], stderr=subprocess.DEVNULL)
+        subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], check=True)
+        print(f"Installed & started LaunchAgent: {label}")
+        print(f"Dashboard URL (loopback only):   http://127.0.0.1:{port}")
+        return 0
+
+    if args.action == "uninstall":
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], stderr=subprocess.DEVNULL)
+        if plist_file.exists():
+            plist_file.unlink()
+        print(f"Uninstalled LaunchAgent: {label}")
+        return 0
+
+    proc = subprocess.run(["launchctl", "print", f"gui/{uid}/{label}"], capture_output=True, text=True)
+    print(f"Label:       {label}")
+    print(f"Plist:       {plist_file} (exists={plist_file.is_file()})")
+    print(f"Loaded:      {proc.returncode == 0}")
+    print(f"URL:         http://127.0.0.1:{port}")
     return 0
 
 
@@ -569,6 +656,18 @@ def build_parser():
     p_st = sub.add_parser("status", help="Inspect installed launcher, LaunchAgent PATH, and running bots")
     p_st.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     p_st.set_defaults(func=cmd_status)
+
+    p_dash = sub.add_parser("dashboard", help="Run loopback Web task monitor (127.0.0.1) or print CLI summary")
+    p_dash.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    p_dash.add_argument("--port", type=int, default=0, help="Loopback HTTP port (default: config dashboard_port or 8788)")
+    p_dash.add_argument("--cli", action="store_true", help="Print recent task summary to terminal and exit")
+    p_dash.set_defaults(func=cmd_dashboard)
+
+    p_dsvc = sub.add_parser("dashboard-service", help="Install/uninstall/check macOS LaunchAgent for the loopback dashboard")
+    p_dsvc.add_argument("action", choices=["install", "uninstall", "status"])
+    p_dsvc.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    p_dsvc.add_argument("--port", type=int, default=0, help="Loopback HTTP port (default: config dashboard_port or 8788)")
+    p_dsvc.set_defaults(func=cmd_dashboard_service)
 
     return parser
 

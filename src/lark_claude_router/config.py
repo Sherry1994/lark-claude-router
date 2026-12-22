@@ -203,6 +203,10 @@ def normalize_config(raw):
         raw.get("audit_log_path")
         or str(Path(lark_home) / "profiles" / profile / "logs" / "guardrail-audit.jsonl")
     )
+    runs_dir = expand(
+        raw.get("runs_dir")
+        or str(Path(lark_home) / "profiles" / profile / "runs")
+    )
     mcp_config_file = expand(raw.get("mcp_config_file") or "")
 
     groups = [
@@ -210,15 +214,29 @@ def normalize_config(raw):
         for g in (raw.get("allowed_exec_group_ids") or [])
         if str(g).strip() and not str(g).strip().startswith("oc_optional_")
     ]
+    raw_labels = raw.get("chat_labels") or {}
+    chat_labels = {
+        str(k).strip(): str(v).strip()
+        for k, v in (raw_labels.items() if isinstance(raw_labels, dict) else [])
+        if str(k).strip() and str(v).strip() and not str(k).strip().startswith("oc_optional_")
+    }
     add_dirs = [expand(d) for d in (raw.get("readonly_add_dirs") or []) if str(d).strip()]
     owner_tools = [str(t).strip() for t in (raw.get("owner_tools") or DEFAULT_OWNER_TOOLS) if str(t).strip()]
     allowed_mcp = [str(p).strip() for p in (raw.get("allowed_mcp_tool_patterns") or []) if str(p).strip()]
     extra_env = dict(raw.get("extra_env") or {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    run_tracking_enabled = bool(raw.get("run_tracking_enabled", True))
+    try:
+        dashboard_port = int(raw.get("dashboard_port") or 8788)
+    except (TypeError, ValueError):
+        dashboard_port = 8788
+    if not (1024 <= dashboard_port <= 65535):
+        dashboard_port = 8788
 
     return {
         "profile": profile,
         "owner_open_id": owner_open_id,
         "allowed_exec_group_ids": groups,
+        "chat_labels": chat_labels,
         "default_workspace": default_workspace,
         "readonly_add_dirs": add_dirs,
         "owner_tools": owner_tools,
@@ -232,5 +250,8 @@ def normalize_config(raw):
         "mcp_config_file": mcp_config_file,
         "allowed_mcp_tool_patterns": allowed_mcp,
         "audit_log_path": audit_log_path,
+        "runs_dir": runs_dir,
+        "run_tracking_enabled": run_tracking_enabled,
+        "dashboard_port": dashboard_port,
         "extra_env": extra_env,
     }

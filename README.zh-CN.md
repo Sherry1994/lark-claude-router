@@ -26,13 +26,16 @@ lark-channel-bridge（Node >= 20.12，macOS LaunchAgent 常驻）
         ├─ 3. CLI 底层硬隔离（--tools ""、--strict-mcp-config、--permission-mode）
         ├─ 4. 参数白名单（拒绝 bypass/plugin-dir/settings/tools）+ 敏感环境变量清洗
         ├─ 5. 注入静态路由策略（--append-system-prompt）+ 仅元数据 0600 审计日志
-        └─ 6. os.execv() 原地替换为真实 Claude Code 进程
+        └─ 6. 零缓冲透传 stream-json → 脱敏落盘 0600 运行状态供本机实时看板读取
         │
         ▼
 Claude Code CLI（总控 / 总设计师）
         ├─ 分析 / 需求 / 架构 / 汇总 ──▶ Claude 直接处理
         ├─ 开发 / 联调 / 浏览器与 UI 验收 ──▶ 按需调用本机 Codex CLI（可选）
         └─ 代码审查 / 接口集成测试 / 飞书表同步 ──▶ 按需调用其他本地 CLI（可选）
+
+本机实时监控（仅监听 127.0.0.1 回环地址）
+        └─ `lark-claude-router dashboard`（http://127.0.0.1:8788，2s 自动刷新 + `--cli` 终端速查）
 ```
 
 ---
@@ -103,6 +106,33 @@ cd lark-claude-router
 # 7. 一键回滚到原 agentKind、工作目录、权限和 LaunchAgent PATH
 ./bin/lark-claude-router rollback
 ```
+
+---
+
+## 实时任务进度监控与飞书阶段播报（v0.2.0 新增）
+
+解决飞书下发耗时任务后看不到执行进度与子 Agent 状态的痛点，同样零外部依赖：
+
+1. **透明流式任务追踪器**
+   - `0500` 启动器以零缓冲逐行透传 Claude 的 `stream-json` 输出（不延迟飞书流式卡片），同时解析权限档位、模型、PID、耗时、参与执行方（`claude` / `codex` / `agy` / `lark-cli`）、工具调用明细与阶段播报。
+   - 自动对常见 Token / 密码 / Cookie 脱敏后，以 `0600` 权限落盘到 `~/.lark-channel/profiles/<profile>/runs/<run_id>.json`（自动保留最近 200 条）。如需关闭可在配置中设置 `"run_tracking_enabled": false`。
+2. **本机 Web 实时看板 & 终端速查（仅绑定 `127.0.0.1`）**
+   ```bash
+   # 前台启动 Web 看板（默认 http://127.0.0.1:8788，每 2 秒自动刷新）
+   ./bin/lark-claude-router dashboard
+
+   # 终端一行速查 Bot 状态与最近 10 条任务进度
+   ./bin/lark-claude-router dashboard --cli
+
+   # 可选：安装为 macOS 常驻 LaunchAgent（开机自启，仅本机回环可访问）
+   ./bin/lark-claude-router dashboard-service install
+   ./bin/lark-claude-router dashboard-service status
+   ./bin/lark-claude-router dashboard-service uninstall
+   ```
+   - 展示 Bot 在线状态与运行时长、运行中任务卡片（含活跃子进程树）、今日统计 KPI、群聊/私聊/异常筛选以及完整步骤时间线。
+   - 可在配置中用 `"chat_labels": {"oc_...": "我的项目群"}` 为常用群聊设置友好展示名称。
+3. **飞书流式卡片阶段播报**
+   - `templates/router_policy.md` 内置阶段播报规范：执行多步骤或耗时子 Agent 任务前，先输出一行简短进度（如 `⏳ [1/4] 正在读取项目配置…`），触发飞书流式卡片实时刷新。
 
 ---
 

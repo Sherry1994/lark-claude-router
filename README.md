@@ -31,13 +31,16 @@ lark-channel-bridge (Node >= 20.12, macOS LaunchAgent)
         ├─ 3. Enforces CLI-level tool isolation (--tools "", --strict-mcp-config, --permission-mode)
         ├─ 4. Rejects privilege-escalating flags & scrubs sensitive host env vars
         ├─ 5. Injects static routing policy (--append-system-prompt) & logs 0600 metadata audit
-        └─ 6. os.execv() into the real Claude Code binary
+        └─ 6. Zero-buffered stream-json passthrough → writes redacted 0600 run state for local dashboard
         │
         ▼
 Claude Code CLI (Orchestrator)
         ├─ Analysis / planning / docs / summary ──▶ Claude handles directly
         ├─ Coding / browser & UI verification   ──▶ Dispatches local Codex CLI (optional)
         └─ Code review / API tests / Feishu CLI ──▶ Dispatches local worker CLIs (optional)
+
+Local Observability (Loopback Only)
+        └─ `lark-claude-router dashboard` (127.0.0.1:8788, 2s live refresh + `--cli` summary)
 ```
 
 ---
@@ -146,6 +149,33 @@ You will be prompted for:
 # Restore original agentKind, workspace, permissions, and LaunchAgent PATH
 ./bin/lark-claude-router rollback
 ```
+
+---
+
+## Live Task Monitoring & Stage Progress
+
+Starting in `v0.2.0`, `lark-claude-router` includes built-in real-time observability with zero extra dependencies:
+
+1. **Transparent Stream-JSON Run Tracker**:
+   - The `0500` launcher passes Claude's `stream-json` stdout through byte-for-byte without buffering (so Feishu streaming cards remain instant), while recording sanitized run state (tier, model, PID, duration, workers invoked, tool timeline, and stage updates) to `~/.lark-channel/profiles/<profile>/runs/<run_id>.json` (`0600`, auto-pruned to the latest 200 runs).
+   - Common token/password/cookie patterns are automatically redacted before writing to disk. Set `"run_tracking_enabled": false` in your config if you prefer direct `os.execv`.
+2. **Loopback Web Dashboard & Terminal Quick-View (`127.0.0.1` only)**:
+   ```bash
+   # Foreground Web dashboard (auto-refreshes every 2s at http://127.0.0.1:8788)
+   ./bin/lark-claude-router dashboard
+
+   # Terminal one-shot status summary
+   ./bin/lark-claude-router dashboard --cli
+
+   # Optional: run as an always-on macOS LaunchAgent (loopback 127.0.0.1 only)
+   ./bin/lark-claude-router dashboard-service install
+   ./bin/lark-claude-router dashboard-service status
+   ./bin/lark-claude-router dashboard-service uninstall
+   ```
+   - Displays Bot daemon health (PID & uptime), active running tasks with live child process trees (`codex`, `agy`, `lark-cli`, etc.), daily KPI counts, filter tabs (`All / Running / Group / DM / Error`), and per-step execution timelines.
+   - Add friendly group names in your config via `"chat_labels": {"oc_...": "My Project Group"}`.
+3. **Feishu Streaming Card Stage Updates**:
+   - `templates/router_policy.md` instructs Claude to emit brief stage lines (`⏳ [1/4] ...`) before heavy multi-step tool or worker runs so Feishu streaming cards refresh live instead of staying silent.
 
 ---
 
