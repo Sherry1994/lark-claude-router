@@ -411,6 +411,38 @@ class RunTrackerAndDashboardTests(unittest.TestCase):
             self.assertEqual(plist_data["Label"], "ai.lark-claude-router.dashboard.demo")
             self.assertIn("8799", plist_data["ProgramArguments"])
 
+    def test_menubar_plist_builders_and_swift_source_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.normalize_config({
+                "profile": "team bot/1",
+                "owner_open_id": OWNER,
+                "install_dir": str(Path(tmp) / "install"),
+                "lark_channel_home": str(Path(tmp) / "lark"),
+            })
+            info = cli.build_menubar_info_plist(cfg["profile"])
+            self.assertTrue(info["LSUIElement"])
+            self.assertTrue(info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"])
+            self.assertEqual(info["CFBundleIdentifier"], "ai.lark-claude-router.menubar.team-bot-1")
+
+            la = cli.build_menubar_launchagent_plist(cfg, 8791)
+            self.assertEqual(la["Label"], "ai.lark-claude-router.menubar.team-bot-1")
+            self.assertEqual(la["KeepAlive"], {"SuccessfulExit": False})
+            self.assertIn("8791", la["ProgramArguments"])
+            self.assertIn("team bot/1", la["ProgramArguments"])
+            self.assertTrue(cli.MENUBAR_SWIFT_SOURCE.is_file())
+
+    def test_menubar_cli_non_darwin_and_missing_swiftc(self):
+        with mock.patch.object(cli.sys, "platform", "linux"):
+            self.assertEqual(cli.main(["menubar", "status"]), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = config.normalize_config({"profile": "demo", "owner_open_id": OWNER})
+            config.write_json_atomic(cfg_path, cfg)
+            with mock.patch.object(cli.sys, "platform", "darwin"), \
+                 mock.patch.object(cli.shutil, "which", return_value=None):
+                self.assertEqual(cli.main(["menubar", "install", "--config", str(cfg_path)]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

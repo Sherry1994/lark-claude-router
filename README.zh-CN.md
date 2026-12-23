@@ -35,7 +35,8 @@ Claude Code CLI（总控 / 总设计师）
         └─ 代码审查 / 接口集成测试 / 飞书表同步 ──▶ 按需调用其他本地 CLI（可选）
 
 本机实时监控（仅监听 127.0.0.1 回环地址）
-        └─ `lark-claude-router dashboard`（http://127.0.0.1:8788，2s 自动刷新 + `--cli` 终端速查）
+        ├─ `lark-claude-router dashboard`（http://127.0.0.1:8788，2s 自动刷新 + `--cli` 终端速查）
+        └─ `lark-claude-router menubar install`（macOS 原生顶部菜单栏常驻图标 + 完成/异常系统通知）
 ```
 
 ---
@@ -131,7 +132,18 @@ cd lark-claude-router
    ```
    - 展示 Bot 在线状态与运行时长、运行中任务卡片（含活跃子进程树）、今日统计 KPI、群聊/私聊/异常筛选以及完整步骤时间线。
    - 可在配置中用 `"chat_labels": {"oc_...": "我的项目群"}` 为常用群聊设置友好展示名称。
-3. **飞书流式卡片阶段播报**
+3. **macOS 原生顶部菜单栏监控 + 系统通知（v0.3.0 新增，无需开浏览器）**
+   ```bash
+   # 使用本机 swiftc 编译 macos/LarkBridgeMonitor.swift（无 Dock 图标），
+   # 自动确保回环看板服务就绪并注册 macOS 开机自启：
+   ./bin/lark-claude-router menubar install
+
+   ./bin/lark-claude-router menubar status
+   ./bin/lark-claude-router menubar uninstall
+   ```
+   - 屏幕右上角抬头即见：空闲显示绿色 `● 0`，有任务执行时显示蓝色 `⚡ 1 · 34s`（实时跳秒），Bot 离线红色告警。
+   - 点击下拉菜单直接查看运行中步骤、活跃子进程与最近 6 条任务结果；任务完成或异常中断时自动弹出 macOS 系统通知（菜单内可一键开关与测试）。
+4. **飞书流式卡片阶段播报**
    - `templates/router_policy.md` 内置阶段播报规范：执行多步骤或耗时子 Agent 任务前，先输出一行简短进度（如 `⏳ [1/4] 正在读取项目配置…`），触发飞书流式卡片实时刷新。
 
 ---

@@ -40,7 +40,8 @@ Claude Code CLI (Orchestrator)
         └─ Code review / API tests / Feishu CLI ──▶ Dispatches local worker CLIs (optional)
 
 Local Observability (Loopback Only)
-        └─ `lark-claude-router dashboard` (127.0.0.1:8788, 2s live refresh + `--cli` summary)
+        ├─ `lark-claude-router dashboard` (127.0.0.1:8788, 2s live refresh + `--cli` summary)
+        └─ `lark-claude-router menubar install` (Native macOS Swift/AppKit menu bar app + system notifications)
 ```
 
 ---
@@ -174,7 +175,18 @@ Starting in `v0.2.0`, `lark-claude-router` includes built-in real-time observabi
    ```
    - Displays Bot daemon health (PID & uptime), active running tasks with live child process trees (`codex`, `agy`, `lark-cli`, etc.), daily KPI counts, filter tabs (`All / Running / Group / DM / Error`), and per-step execution timelines.
    - Add friendly group names in your config via `"chat_labels": {"oc_...": "My Project Group"}`.
-3. **Feishu Streaming Card Stage Updates**:
+3. **Native macOS Menu Bar App & System Notifications (`v0.3.0`, no browser needed)**:
+   ```bash
+   # Compiles macos/LarkBridgeMonitor.swift via swiftc (LSUIElement=true, no Dock icon),
+   # auto-installs the loopback dashboard LaunchAgent if needed, and starts at login:
+   ./bin/lark-claude-router menubar install
+
+   ./bin/lark-claude-router menubar status
+   ./bin/lark-claude-router menubar uninstall
+   ```
+   - Shows a live status pill in the top-right macOS menu bar (`● 0` when idle, `⚡ 1 · 34s` with live ticking seconds while tasks run, red warning if the bot is offline).
+   - Click the icon to inspect running steps, live child processes, and the 6 most recent runs without opening a browser; sends native macOS notifications automatically when tasks finish or fail (toggleable from the menu).
+4. **Feishu Streaming Card Stage Updates**:
    - `templates/router_policy.md` instructs Claude to emit brief stage lines (`⏳ [1/4] ...`) before heavy multi-step tool or worker runs so Feishu streaming cards refresh live instead of staying silent.
 
 ---

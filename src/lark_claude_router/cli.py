@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -31,19 +32,35 @@ from .config import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER_SOURCE = Path(__file__).resolve().parent / "launcher.py"
 DEFAULT_POLICY_TEMPLATE = REPO_ROOT / "templates" / "router_policy.md"
+MENUBAR_SWIFT_SOURCE = REPO_ROOT / "macos" / "LarkBridgeMonitor.swift"
 
 
 def plist_path_for(profile):
     return Path.home() / "Library" / "LaunchAgents" / f"ai.lark-channel-bridge.bot.{profile}.plist"
 
 
+def _safe_label_part(profile):
+    return "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(profile))
+
+
 def dashboard_label_for(profile):
-    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(profile))
-    return f"ai.lark-claude-router.dashboard.{safe}"
+    return f"ai.lark-claude-router.dashboard.{_safe_label_part(profile)}"
 
 
 def dashboard_plist_path_for(profile):
     return Path.home() / "Library" / "LaunchAgents" / f"{dashboard_label_for(profile)}.plist"
+
+
+def menubar_label_for(profile):
+    return f"ai.lark-claude-router.menubar.{_safe_label_part(profile)}"
+
+
+def menubar_plist_path_for(profile):
+    return Path.home() / "Library" / "LaunchAgents" / f"{menubar_label_for(profile)}.plist"
+
+
+def menubar_app_path_for(cfg):
+    return Path(cfg["install_dir"]) / "LarkBridgeMonitor.app"
 
 
 def backup_path_for(cfg):
@@ -200,7 +217,7 @@ def cmd_setup(args):
         if rc == 0:
             print(f"\nDone! To monitor live tasks locally, run:")
             print(f"  ./bin/lark-claude-router dashboard --config {config_path}")
-            print(f"  ./bin/lark-claude-router dashboard-service install --config {config_path}   # macOS LaunchAgent")
+            print(f"  ./bin/lark-claude-router menubar install --config {config_path}   # macOS menu bar + notifications")
             print(f"To roll back anytime, run:\n  ./bin/lark-claude-router rollback --config {config_path}")
         return rc
     print(f"Skipped live switch. Run `./bin/lark-claude-router switch --config {config_path}` whenever ready.")
@@ -516,11 +533,13 @@ def cmd_status(args):
         persisted = plistlib.loads(plist_file.read_bytes()).get("EnvironmentVariables", {}).get("PATH", "")
         plist_ok = persisted.startswith(launcher_dir + ":")
     dash_plist = dashboard_plist_path_for(cfg["profile"])
+    mb_plist = menubar_plist_path_for(cfg["profile"])
     print(f"Profile:              {cfg['profile']}")
     print(f"Launcher installed:   {launcher_path_for(cfg).is_file()} ({launcher_path_for(cfg)})")
     print(f"LaunchAgent PATH ok:  {plist_ok}")
     print(f"Run tracking enabled: {cfg.get('run_tracking_enabled', True)} ({cfg['runs_dir']})")
     print(f"Dashboard service:    {dash_plist.is_file()} (http://127.0.0.1:{cfg.get('dashboard_port', DEFAULT_PORT)})")
+    print(f"Menu bar monitor:     {mb_plist.is_file()} ({menubar_app_path_for(cfg)})")
     print(f"Rollback backup:      {backup_path_for(cfg).is_file()}")
     run_bridge(cfg, "ps")
     return 0
@@ -597,6 +616,126 @@ def cmd_dashboard_service(args):
     return 0
 
 
+def build_menubar_info_plist(profile):
+    """Build Info.plist dict for the native macOS menu bar app bundle (LSUIElement=True)."""
+    return {
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "CFBundleExecutable": "LarkBridgeMonitor",
+        "CFBundleIdentifier": menubar_label_for(profile),
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "LarkBridgeMonitor",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": __version__,
+        "CFBundleVersion": "1",
+        "LSUIElement": True,
+        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+    }
+
+
+def build_menubar_launchagent_plist(cfg, port):
+    """Build macOS LaunchAgent plist dict for the native menu bar app."""
+    label = menubar_label_for(cfg["profile"])
+    exe = menubar_app_path_for(cfg) / "Contents" / "MacOS" / "LarkBridgeMonitor"
+    log_dir = Path(cfg["lark_channel_home"]) / "profiles" / cfg["profile"] / "logs" / "daemon"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return {
+        "Label": label,
+        "ProgramArguments": [
+            str(exe),
+            "--port",
+            str(int(port)),
+            "--profile",
+            cfg["profile"],
+        ],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "StandardOutPath": str(log_dir / "menubar-stdout.log"),
+        "StandardErrorPath": str(log_dir / "menubar-stderr.log"),
+    }
+
+
+def cmd_menubar(args):
+    if sys.platform != "darwin":
+        print("`menubar` is macOS-only (requires AppKit & swiftc). Use `lark-claude-router dashboard` on other OSes.")
+        return 1
+    cfg = load_user_config(args.config)
+    label = menubar_label_for(cfg["profile"])
+    plist_file = menubar_plist_path_for(cfg["profile"])
+    app_dir = menubar_app_path_for(cfg)
+    exe_path = app_dir / "Contents" / "MacOS" / "LarkBridgeMonitor"
+    uid = os.getuid()
+    port = args.port or cfg.get("dashboard_port", DEFAULT_PORT)
+
+    if args.action == "install":
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            print("`swiftc` not found. Install Xcode Command Line Tools first (`xcode-select --install`).")
+            return 1
+        if not MENUBAR_SWIFT_SOURCE.is_file():
+            print(f"Menu bar Swift source missing: {MENUBAR_SWIFT_SOURCE}")
+            return 1
+
+        # Ensure loopback dashboard LaunchAgent is installed so the menu bar app has a live data source.
+        if not args.no_dashboard_service and not dashboard_plist_path_for(cfg["profile"]).is_file():
+            dash_ns = argparse.Namespace(action="install", config=args.config, port=port)
+            cmd_dashboard_service(dash_ns)
+
+        (app_dir / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+        (app_dir / "Contents" / "Resources").mkdir(parents=True, exist_ok=True)
+        os.chmod(Path(cfg["install_dir"]), 0o700)
+        (app_dir / "Contents" / "Info.plist").write_bytes(plistlib.dumps(build_menubar_info_plist(cfg["profile"])))
+
+        print(f"Compiling native menu bar app via {swiftc}...")
+        subprocess.run(
+            [
+                swiftc,
+                "-O",
+                "-swift-version",
+                "5",
+                "-framework",
+                "AppKit",
+                "-framework",
+                "UserNotifications",
+                str(MENUBAR_SWIFT_SOURCE),
+                "-o",
+                str(exe_path),
+            ],
+            check=True,
+        )
+        os.chmod(exe_path, 0o700)
+        codesign = shutil.which("codesign")
+        if codesign:
+            subprocess.run([codesign, "--force", "--sign", "-", str(app_dir)], check=True)
+
+        plist_data = build_menubar_launchagent_plist(cfg, port)
+        plist_file.parent.mkdir(parents=True, exist_ok=True)
+        plist_file.write_bytes(plistlib.dumps(plist_data))
+        os.chmod(plist_file, 0o600)
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], stderr=subprocess.DEVNULL)
+        subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], check=True)
+        print(f"Installed & started macOS menu bar monitor: {label}")
+        print(f"App bundle: {app_dir}")
+        print(f"Data source (loopback only): http://127.0.0.1:{port}")
+        return 0
+
+    if args.action == "uninstall":
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{label}"], stderr=subprocess.DEVNULL)
+        if plist_file.exists():
+            plist_file.unlink()
+        if app_dir.exists():
+            shutil.rmtree(app_dir)
+        print(f"Uninstalled macOS menu bar monitor: {label}")
+        return 0
+
+    proc = subprocess.run(["launchctl", "print", f"gui/{uid}/{label}"], capture_output=True, text=True)
+    print(f"Label:       {label}")
+    print(f"App bundle:  {app_dir} (exists={exe_path.is_file()})")
+    print(f"Plist:       {plist_file} (exists={plist_file.is_file()})")
+    print(f"Loaded:      {proc.returncode == 0}")
+    print(f"Data source: http://127.0.0.1:{port}")
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="lark-claude-router",
@@ -668,6 +807,13 @@ def build_parser():
     p_dsvc.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     p_dsvc.add_argument("--port", type=int, default=0, help="Loopback HTTP port (default: config dashboard_port or 8788)")
     p_dsvc.set_defaults(func=cmd_dashboard_service)
+
+    p_mb = sub.add_parser("menubar", help="Compile & install/uninstall/check native macOS menu bar monitor + notifications")
+    p_mb.add_argument("action", choices=["install", "uninstall", "status"])
+    p_mb.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    p_mb.add_argument("--port", type=int, default=0, help="Loopback HTTP port (default: config dashboard_port or 8788)")
+    p_mb.add_argument("--no-dashboard-service", action="store_true", help="Do not auto-install dashboard LaunchAgent")
+    p_mb.set_defaults(func=cmd_menubar)
 
     return parser
 
